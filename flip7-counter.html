@@ -1,0 +1,296 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>7连翻 · 本地算牌器</title>
+<style>
+  :root{
+    --bg:#f4f6fb; --panel:#ffffff; --panel-soft:#f8fafc; --line:#e3e8f0;
+    --ink:#1e293b; --ink-2:#64748b; --ink-3:#94a3b8;
+    --accent:#4f46e5; --accent-soft:#eef2ff;
+    --safe:#16a34a; --safe-soft:#dcfce7;
+    --warn:#d97706; --warn-soft:#fef3c7;
+    --danger:#dc2626; --danger-soft:#fee2e2;
+    --gold:#b45309; --gold-soft:#fef3c7;
+    --shadow:0 1px 2px rgba(15,23,42,.04),0 8px 24px rgba(15,23,42,.06);
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+    background:var(--bg);color:var(--ink);line-height:1.5;padding:24px 18px 48px}
+  .wrap{max-width:1120px;margin:0 auto}
+  header{margin-bottom:20px}
+  h1{font-size:24px;font-weight:800;letter-spacing:-.02em;display:flex;align-items:center;gap:10px}
+  h1 .chip{font-size:11px;font-weight:700;background:var(--accent-soft);color:var(--accent);
+    padding:3px 9px;border-radius:999px;letter-spacing:.04em}
+  .sub{color:var(--ink-2);font-size:13px;margin-top:6px}
+  .layout{display:grid;grid-template-columns:1.35fr 1fr;gap:18px;align-items:start}
+  @media(max-width:860px){.layout{grid-template-columns:1fr}}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:16px;
+    box-shadow:var(--shadow);padding:18px 20px;margin-bottom:16px}
+  .card h2{font-size:14px;font-weight:700;color:var(--ink);display:flex;align-items:center;gap:8px;margin-bottom:4px}
+  .card h2 .tag{font-size:11px;font-weight:600;color:var(--ink-3)}
+  .hint{font-size:12px;color:var(--ink-2);margin-bottom:14px}
+  /* 数字牌网格 */
+  .nums{display:grid;grid-template-columns:repeat(7,1fr);gap:8px}
+  @media(max-width:520px){.nums{grid-template-columns:repeat(4,1fr)}}
+  .num{position:relative;border:1px solid var(--line);border-radius:12px;background:var(--panel-soft);
+    padding:8px 6px 7px;text-align:center;cursor:pointer;user-select:none;transition:.12s;overflow:hidden}
+  .num:hover{border-color:var(--accent);transform:translateY(-1px)}
+  .num:active{transform:translateY(0)}
+  .num .v{font-size:20px;font-weight:800;line-height:1.15;color:var(--ink)}
+  .num .cnt{font-size:11px;color:var(--ink-2);margin-top:2px}
+  .num .cnt b{color:var(--accent);font-weight:700}
+  .num .bar{position:absolute;left:0;bottom:0;height:3px;background:var(--accent);transition:width .2s}
+  .num.out{opacity:.42;cursor:default}
+  .num.out:hover{transform:none;border-color:var(--line)}
+  .num.out .cnt b{color:var(--ink-3)}
+  .num.mine{box-shadow:inset 0 0 0 2px var(--accent);background:var(--accent-soft)}
+  .num.mine::after{content:"我";position:absolute;top:3px;right:5px;font-size:9px;font-weight:800;
+    color:#fff;background:var(--accent);border-radius:5px;padding:0 4px;line-height:14px}
+  /* 特殊牌 */
+  .spec-title{font-size:12px;font-weight:700;color:var(--ink-2);margin:16px 0 8px}
+  .specs{display:flex;flex-wrap:wrap;gap:8px}
+  .sp{border:1px solid var(--line);border-radius:10px;background:var(--panel-soft);
+    padding:7px 11px;font-size:12px;font-weight:700;cursor:pointer;user-select:none;transition:.12s}
+  .sp:hover{border-color:var(--accent)}
+  .sp .n{color:var(--ink-3);font-weight:600;margin-left:5px;font-size:11px}
+  .sp.used{opacity:.4;text-decoration:line-through;cursor:default}
+  .sp.mine{box-shadow:inset 0 0 0 2px var(--gold);background:var(--gold-soft);color:var(--gold)}
+  /* 决策面板 */
+  .metrics{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:14px}
+  .metric{background:var(--panel-soft);border:1px solid var(--line);border-radius:12px;padding:12px 14px}
+  .metric .lbl{font-size:11px;color:var(--ink-2);font-weight:600}
+  .metric .val{font-size:26px;font-weight:800;letter-spacing:-.02em;margin-top:2px;line-height:1.2}
+  .metric .val small{font-size:13px;font-weight:600;color:var(--ink-3)}
+  .metric.safe .val{color:var(--safe)}
+  .metric.warn .val{color:var(--warn)}
+  .metric.danger .val{color:var(--danger)}
+  .advice{border-radius:12px;padding:13px 15px;font-weight:800;font-size:15px;
+    display:flex;align-items:center;justify-content:space-between;margin-bottom:14px}
+  .advice.safe{background:var(--safe-soft);color:var(--safe)}
+  .advice.warn{background:var(--warn-soft);color:var(--warn)}
+  .advice.danger{background:var(--danger-soft);color:var(--danger)}
+  .advice .note{font-size:11px;font-weight:600;opacity:.85}
+  .prog-row{display:flex;align-items:center;gap:10px;margin:9px 0;font-size:12px;color:var(--ink-2)}
+  .prog-row .track{flex:1;height:8px;background:var(--line);border-radius:99px;overflow:hidden}
+  .prog-row .fill{height:100%;background:var(--accent);border-radius:99px;transition:width .2s}
+  .prog-row b{color:var(--ink);min-width:34px;text-align:right}
+  .score-box{background:var(--accent-soft);border:1px solid #c7d2fe;border-radius:12px;
+    padding:12px 14px;display:flex;align-items:center;justify-content:space-between;margin-top:12px}
+  .score-box .lbl{font-size:12px;font-weight:700;color:var(--accent)}
+  .score-box .val{font-size:28px;font-weight:800;color:var(--accent)}
+  .score-box .formula{font-size:11px;color:var(--ink-2);text-align:right;max-width:180px}
+  .myhand-hint{font-size:12px;color:var(--ink-2);margin-bottom:10px}
+  .myhand-nums{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:6px}
+  .mh{border:1px solid var(--line);border-radius:8px;background:var(--panel-soft);
+    min-width:34px;padding:5px 8px;text-align:center;font-size:13px;font-weight:700;
+    cursor:pointer;user-select:none;transition:.12s}
+  .mh:hover{border-color:var(--accent)}
+  .mh.on{background:var(--accent);color:#fff;border-color:var(--accent)}
+  .mh.dis{opacity:.35;cursor:default}
+  .myhand-specs{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+  .ms{border:1px solid var(--line);border-radius:8px;background:var(--panel-soft);
+    padding:5px 10px;font-size:12px;font-weight:700;cursor:pointer;user-select:none}
+  .ms.on{background:var(--gold);color:#fff;border-color:var(--gold)}
+  .btns{display:flex;gap:10px;margin-top:6px}
+  button.act{border:1px solid var(--line);border-radius:10px;background:var(--panel);
+    padding:9px 15px;font-size:13px;font-weight:700;color:var(--ink);cursor:pointer;transition:.12s}
+  button.act:hover{border-color:var(--accent);color:var(--accent)}
+  button.act.primary{background:var(--accent);color:#fff;border-color:var(--accent)}
+  button.act.primary:hover{opacity:.9;color:#fff}
+  footer{font-size:12px;color:var(--ink-3);margin-top:18px;line-height:1.7}
+  footer b{color:var(--ink-2)}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>7连翻 · 本地算牌器 <span class="chip">FLIP 7</span></h1>
+    <p class="sub">点「记牌区」标记全场已翻出的牌，点「我的手牌」标记你面前的牌；实时算撞车概率、得分与 7 连翻进度。纯本地离线，不连 BGA。</p>
+  </header>
+
+  <div class="layout">
+    <!-- 左：记牌区 -->
+    <div>
+      <div class="card">
+        <h2>牌库记牌 <span class="tag">点一下＝该数字已翻出 1 张，再点撤销</span></h2>
+        <p class="hint">数字是几，牌库里原本就有几张（0 只有 1 张）。灰色＝该数字已全部出完。</p>
+        <div class="nums" id="nums"></div>
+
+        <div class="spec-title">加分 / 翻倍牌（各 1 张）</div>
+        <div class="specs" id="bonus"></div>
+
+        <div class="spec-title">行动牌（各 3 张）</div>
+        <div class="specs" id="action"></div>
+      </div>
+      <div class="card">
+        <h2>回合控制</h2>
+        <p class="hint">规则：本轮用过的牌不洗回牌库，下一轮继续用剩余牌；只有牌库摸空才重洗弃牌堆。</p>
+        <div class="btns">
+          <button class="act primary" id="btnRound">开新一轮（保留已耗牌）</button>
+          <button class="act" id="btnReset">完全重置（洗整副牌）</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 右：决策面板 -->
+    <div>
+      <div class="card">
+        <h2>我的手牌 <span class="tag">蓝色描边＝已在记牌区计入</span></h2>
+        <p class="myhand-hint">点数字把它加入/移出你面前的牌（会自动同步记牌区），用于算撞车概率与得分。</p>
+        <div class="myhand-nums" id="myNums"></div>
+        <div class="myhand-specs" id="mySpecs"></div>
+      </div>
+
+      <div class="card">
+        <h2>实时决策</h2>
+        <div class="metrics">
+          <div class="metric"><div class="lbl">牌库剩余</div><div class="val" id="mDeck">94 <small>张</small></div></div>
+          <div class="metric" id="mBustCard"><div class="lbl">下一张撞车概率</div><div class="val" id="mBust">0%</div></div>
+        </div>
+        <div class="advice safe" id="advice"><span id="adviceText">继续翻</span><span class="note" id="adviceNote">存活率高</span></div>
+
+        <div class="prog-row"><span>7 连翻进度</span><div class="track"><div class="fill" id="progFill" style="width:0%"></div></div><b id="progTxt">0/7</b></div>
+        <div class="prog-row"><span>本轮安全率</span><div class="track"><div class="fill" id="safeFill" style="width:100%;background:var(--safe)"></div></div><b id="safeTxt">100%</b></div>
+
+        <div class="score-box">
+          <div><div class="lbl">当前本轮得分</div><div class="val" id="score">0</div></div>
+          <div class="formula" id="formula">数字之和</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <footer>
+    <b>概率口径：</b>撞车概率 =（你已持有的各数字在牌库中的剩余张数之和）÷（牌库剩余总张数），即「下一张翻到重复数字」的概率；按单张翻牌计算。<br>
+    <b>计分口径：</b>数字之和 ×(有 ×2 则翻倍) ＋ 加分牌 ＋(凑齐 7 种不同数字则 +15)。×2 不翻倍加分牌和 15 分；0 算 1 种数字，加分/翻倍/行动牌不计入 7 张。
+  </footer>
+</div>
+
+<script>
+const INIT = {};
+for(let n=0;n<=12;n++) INIT[n] = n; // 1:1张 ... 12:12张
+INIT[0] = 1; // 0 号牌 1 张，数字牌合计 79 张
+const BONUS = ["+2","+4","+6","+8","+10","×2"];
+const ACTION = ["冻结","连翻三张","第二次机会"];
+const TOTAL = 79 + 6 + 9; // 94
+
+// 状态：out = 全场已翻出张数；mine = 我手牌里的数字集合；myBonus/myX2 = 我持有的加分与翻倍
+let out = {}, mine = new Set(), myBonus = new Set(), myX2 = false;
+function fresh(){ out={}; for(let n=0;n<=12;n++) out[n]=0; BONUS.forEach(k=>out[k]=0); ACTION.forEach(k=>out[k]=0); }
+function clearHand(){ mine=new Set(); myBonus=new Set(); myX2=false; }
+fresh();
+
+const $ = id => document.getElementById(id);
+
+function render(){
+  // 记牌区数字
+  $('nums').innerHTML = "";
+  for(let n=0;n<=12;n++){
+    const rem = INIT[n] - out[n];
+    const d = document.createElement("div");
+    d.className = "num" + (rem<=0?" out":"") + (mine.has(n)?" mine":"");
+    d.innerHTML = `<div class="v">${n}</div><div class="cnt">剩 <b>${rem}</b> / ${INIT[n]}</div><div class="bar" style="width:${rem/INIT[n]*100}%"></div>`;
+    d.onclick = ()=>{
+      if(rem<=0) return;
+      out[n]++;
+      if(out[n]>INIT[n]) out[n]=INIT[n];
+      render();
+    };
+    // 右键撤销
+    d.oncontextmenu = e=>{ e.preventDefault(); if(out[n]>0){ out[n]--; if(mine.has(n)) mine.delete(n); render(); } };
+    $('nums').appendChild(d);
+  }
+  // 特殊牌（记牌）
+  const mkSpec = (arr, box)=>{
+    $(box).innerHTML="";
+    arr.forEach(k=>{
+      const cap = (k==="冻结"||k==="连翻三张"||k==="第二次机会")?3:1;
+      const rem = cap - out[k];
+      const d=document.createElement("div");
+      d.className="sp"+(rem<=0?" used":"");
+      d.innerHTML=`${k}<span class="n">${rem===0?"已出完":"×"+rem}</span>`;
+      d.onclick=()=>{ if(rem>0){ out[k]++; render(); } };
+      d.oncontextmenu=e=>{ e.preventDefault(); if(out[k]>0){ out[k]--; render(); } };
+      $(box).appendChild(d);
+    });
+  };
+  mkSpec(BONUS,"bonus"); mkSpec(ACTION,"action");
+
+  // 我的手牌数字
+  $('myNums').innerHTML="";
+  for(let n=0;n<=12;n++){
+    const b=document.createElement("div");
+    const canAdd = (INIT[n]-out[n])>0 || mine.has(n);
+    b.className="mh"+(mine.has(n)?" on":"")+(!canAdd?" dis":"");
+    b.textContent=n;
+    b.onclick=()=>{
+      if(mine.has(n)){ mine.delete(n); out[n]=Math.max(0,out[n]-1); }
+      else if((INIT[n]-out[n])>0){ mine.add(n); out[n]++; }
+      render();
+    };
+    $('myNums').appendChild(b);
+  }
+  // 我的加分/翻倍
+  $('mySpecs').innerHTML="";
+  [...BONUS.filter(x=>x!=="×2"),"×2"].forEach(k=>{
+    const b=document.createElement("div");
+    let on=false;
+    if(k==="×2") on=myX2; else on=myBonus.has(k);
+    b.className="ms"+(on?" on":"");
+    b.textContent=k;
+    b.onclick=()=>{
+      if(k==="×2"){ myX2=!myX2; if(myX2) out["×2"]=1; else out["×2"]=0; }
+      else { if(myBonus.has(k)){ myBonus.delete(k); out[k]=0; } else { myBonus.add(k); out[k]=1; } }
+      render();
+    };
+    $('mySpecs').appendChild(b);
+  });
+
+  // 计算
+  const outTotal = Object.values(out).reduce((a,b)=>a+b,0);
+  const deckRemain = TOTAL - outTotal;
+  let bustCards = 0;
+  mine.forEach(n=>{ bustCards += Math.max(0, INIT[n]-out[n]); });
+  const bust = deckRemain>0 ? bustCards/deckRemain : 0;
+  const safe = 1-bust;
+  const pb = Math.round(bust*100), ps = Math.round(safe*100);
+
+  $('mDeck').innerHTML = `${deckRemain} <small>张</small>`;
+  $('mBust').textContent = pb+"%";
+  const bc=$("mBustCard"); bc.className="metric "+(pb>=50?"danger":pb>=25?"warn":"safe");
+  $('safeTxt').textContent = ps+"%";
+  $('safeFill').style.width = ps+"%";
+  $('safeFill').style.background = ps>=75?"var(--safe)":ps>=50?"var(--warn)":"var(--danger)";
+
+  const prog=mine.size;
+  $('progTxt').textContent = prog+"/7";
+  $('progFill').style.width = (prog/7*100)+"%";
+
+  const adv=$("advice"), at=$("adviceText"), an=$("adviceNote");
+  if(prog>=7){ adv.className="advice safe"; at.textContent="🎉 已达成 7 连翻！"; an.textContent="额外 +15，本轮立即结束"; }
+  else if(pb>=50){ adv.className="advice danger"; at.textContent="建议收手"; an.textContent="撞车风险过半"; }
+  else if(pb>=30){ adv.className="advice warn"; at.textContent="谨慎 / 见好就收"; an.textContent="风险偏高"; }
+  else { adv.className="advice safe"; at.textContent="可以继续翻"; an.textContent="存活率 " + ps + "%"; }
+
+  // 得分
+  let base=0; mine.forEach(n=>base+=n);
+  const doubled = myX2 ? base*2 : base;
+  const bonusSum = [...myBonus].reduce((a,k)=>a+parseInt(k.slice(1)),0);
+  const flip7 = prog>=7 ? 15 : 0;
+  const score = doubled + bonusSum + flip7;
+  $('score').textContent = score;
+  let parts=[];
+  parts.push(myX2?`${base}×2=${doubled}`:`数字和 ${base}`);
+  if(bonusSum) parts.push(`加分 +${bonusSum}`);
+  if(flip7) parts.push(`7连翻 +15`);
+  $('formula').textContent = parts.join(" ＋ ");
+}
+
+$("btnRound").onclick = ()=>{ clearHand(); render(); };
+$("btnReset").onclick = ()=>{ fresh(); clearHand(); render(); };
+render();
+</script>
+</body>
+</html>
