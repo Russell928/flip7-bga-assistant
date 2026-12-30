@@ -1,0 +1,19 @@
+{
+  "manifest_version": 3,
+  "name": "7连翻 BGA 实时算牌器",
+  "version": "1.0.3",
+  "description": "在 BoardGameArena 的《7连翻 / Flip 7》牌桌自动显示实时算牌浮窗：撞车概率、赔率/期望、特殊牌剩余、本轮得分、7连翻进度。深色玻璃拟态界面，装进日常 Chrome 即可。",
+  "content_scripts": [
+    {
+      "matches": [
+        "*://*.boardgamearena.com/*/flipseven*",
+        "*://boardgamearena.com/*/flipseven*"
+      ],
+      "js": [
+        "inject.js"
+      ],
+      "run_at": "document_start",
+      "all_frames": true
+    }
+  ]
+}
