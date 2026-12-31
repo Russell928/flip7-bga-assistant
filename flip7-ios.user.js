@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         7连翻 BGA 实时算牌器 (iOS Safari)
 // @namespace    https://github.com/Russell928
-// @version      1.0.2
-// @description  BoardGameArena《7连翻 / Flip 7》实时读牌浮窗：撞车概率、赔率/期望、特殊牌剩余、本轮得分、7连翻进度。适配 iPhone/iPad Safari，纯本地计算。
+// @version      1.0.6
+// @description  BoardGameArena《7连翻 / Flip 7》实时读牌浮窗：撞车概率、继续翻期望增益、特殊牌剩余、各家累计总分、7连翻进度。纯本地计算，不上传任何数据。 适配 iPhone/iPad Safari。
 // @author       小苏
 // @match        https://boardgamearena.com/*/flipseven*
 // @match        https://*.boardgamearena.com/*/flipseven*
@@ -37,6 +37,7 @@ const GM_addStyle = (css) => { const s = document.createElement("style"); s.text
   let boards = [];                 // 每位玩家面前的牌
   let playerNames = [];
   let busted = {}, stayed = {}, frozen = {};
+  let playerTotals = {};           // 各玩家累计总分（读自牌桌玩家名字条）
   let logCounter = 0;
   let meIndex = -1;                // 「我」在玩家列表中的下标
   let collapsed = false;
@@ -131,7 +132,7 @@ const GM_addStyle = (css) => { const s = document.createElement("style"); s.text
     const p = document.createElement("div");
     p.id = "f7a-panel";
     p.innerHTML =
-      `<div id="f7a-head"><span class="t">🍃 7连翻算牌器 <em>v1.0.3</em></span><span class="b" id="f7a-fold">收起</span></div>` +
+      `<div id="f7a-head"><span class="t">🍃 7连翻算牌器 <em>v1.0.6</em></span><span class="b" id="f7a-fold">收起</span></div>` +
       `<div id="f7a-body"></div>`;
     document.body.appendChild(p);
 
@@ -170,11 +171,32 @@ const GM_addStyle = (css) => { const s = document.createElement("style"); s.text
   // ---------- 读玩家面前的牌 ----------
   function readBoards() {
     const names = [];
+    playerTotals = {};
+    const tryTotal = (txt) => {
+      if (!txt) return null;
+      const m = txt.match(/-?\d+/);
+      if (!m) return null;
+      const v = parseInt(m[0], 10);
+      return Number.isFinite(v) && v >= 0 && v <= 1000 ? v : null;
+    };
     for (let i = 1; i <= 18; i++) {
-      const sel = `#app > div > div > div.f7_scalable.f7_scalable_zoom > div > div.f7_players_container > div:nth-child(${i}) > div.f7_player_name.flex.justify-between > div:nth-child(1)`;
+      const rowSel = `#app > div > div > div.f7_scalable.f7_scalable_zoom > div > div.f7_players_container > div:nth-child(${i}) > div.f7_player_name.flex.justify-between`;
+      const sel = rowSel + ` > div:nth-child(1)`;
       const el = document.querySelector(sel);
-      if (el && el.innerText.trim()) names.push(el.innerText.trim());
-      else break;
+      if (el && el.innerText.trim()) {
+        const name = el.innerText.trim();
+        names.push(name);
+        // 累计总分：优先玩家名字条右侧数字，回退玩家容器内 score 类节点
+        const row = document.querySelector(rowSel);
+        let total = row && row.children[1] ? tryTotal(row.children[1].innerText) : null;
+        if (total === null) {
+          const cSel = `#app > div > div > div.f7_scalable.f7_scalable_zoom > div > div.f7_players_container.grid > div:nth-child(${i})`;
+          const c = document.querySelector(cSel);
+          const scEl = c && c.querySelector('[class*="score"]');
+          total = scEl ? tryTotal(scEl.innerText) : null;
+        }
+        if (total !== null) playerTotals[name] = total;
+      } else break;
     }
     playerNames = names;
     boards = names.map(() => blankBoard());
@@ -215,6 +237,24 @@ const GM_addStyle = (css) => { const s = document.createElement("style"); s.text
       }
       meIndex = guess >= 0 ? guess : 0;
     }
+
+    // 交叉校验：全场已亮牌 + 牌库剩余 <= 初始牌库，防止日志漏扣导致牌库虚高
+    const seen = Object.fromEntries(Object.keys(INIT).map(k => [k, 0]));
+    boards.forEach(b => Object.keys(INIT).forEach(k => { seen[k] += b[k] || 0; }));
+    Object.keys(INIT).forEach(k => {
+      if (deck[k] + seen[k] > INIT[k]) deck[k] = Math.max(0, INIT[k] - seen[k]);
+    });
+
+    // 总分合理性校验：累计总分不可能低于本轮在手得分（防止误把张数当总分）
+    playerNames.forEach((n, i) => {
+      if (!Number.isFinite(playerTotals[n])) return;
+      const bb = boards[i] || blankBoard();
+      let ns = 0, bonus = 0, kinds = 0;
+      NUM_KEYS.forEach(k => { if (bb[k] > 0) { ns += parseInt(k, 10) * bb[k]; kinds++; } });
+      ["Plus2", "Plus4", "Plus6", "Plus8", "Plus10"].forEach(k => { bonus += parseInt(k.replace("Plus", ""), 10) * bb[k]; });
+      const cur = (bb["double"] > 0 ? ns * 2 : ns) + bonus + (kinds >= 7 ? 15 : 0);
+      if (playerTotals[n] < cur) delete playerTotals[n];
+    });
   }
 
   // ---------- 日志驱动扣减全局牌库 ----------
@@ -229,53 +269,234 @@ const GM_addStyle = (css) => { const s = document.createElement("style"); s.text
   }
 
   function readLogs() {
-    const logEl = document.getElementById("log_" + logCounter);
-    if (!logEl) return;
-    const first = logEl.querySelector("div");
-    if (!first) { logCounter++; return; }
-    const txt = first.innerText.trim();
+    // 一次 tick 追平所有积压日志（每轮上限 40 条防卡顿），避免快速翻牌/连翻三张漏扣
+    for (let guard = 0; guard < 40; guard++) {
+      const logEl = document.getElementById("log_" + logCounter);
+      if (!logEl) return;
+      const first = logEl.querySelector("div");
+      if (!first) { logCounter++; continue; }
+      const txt = first.innerText.trim();
 
-    if (/新的一轮|new round/i.test(txt)) {
-      // 本轮用过的牌不洗回，牌库保持；只清玩家状态
-      playerNames.forEach(n => { busted[n] = stayed[n] = frozen[n] = false; });
-      roundUsed = cloneInit();
-      Object.keys(roundUsed).forEach(k => roundUsed[k] = 0);
-      logCounter++; render(); return;
-    }
-    if (/洗牌|shuffle/i.test(txt)) {
-      // 弃牌堆洗回：新牌库 = 94 - 本轮已耗牌
-      deck = cloneInit();
-      Object.keys(deck).forEach(k => deck[k] = Math.max(0, deck[k] - roundUsed[k]));
-      logCounter++; render(); return;
-    }
-    if (/爆牌|bust/i.test(txt)) {
-      const s = first.querySelector("span.playername");
-      if (s) busted[s.innerText.trim()] = true;
-    }
-    if (/停牌|stay/i.test(txt)) {
-      const s = first.querySelector("span.playername");
-      if (s) stayed[s.innerText.trim()] = true;
-    }
-    if (/冻结|freez/i.test(txt)) {
-      const s = first.querySelector("span.playername");
-      if (s) frozen[s.innerText.trim()] = true;
-    }
-    if (/弃牌堆洗牌/.test(txt)) { /* 上面已处理 */ }
+      if (/新的一轮|new round/i.test(txt)) {
+        // 本轮用过的牌不洗回，牌库保持；只清玩家状态
+        playerNames.forEach(n => { busted[n] = stayed[n] = frozen[n] = false; });
+        roundUsed = cloneInit();
+        Object.keys(roundUsed).forEach(k => roundUsed[k] = 0);
+        logCounter++; continue;
+      }
+      if (/洗牌|shuffle/i.test(txt)) {
+        // 弃牌堆洗回：新牌库 = 94 - 本轮已耗牌
+        deck = cloneInit();
+        Object.keys(deck).forEach(k => deck[k] = Math.max(0, deck[k] - roundUsed[k]));
+        logCounter++; continue;
+      }
+      if (/爆牌|bust/i.test(txt)) {
+        const s = first.querySelector("span.playername");
+        if (s) busted[s.innerText.trim()] = true;
+      }
+      if (/停牌|stay/i.test(txt)) {
+        const s = first.querySelector("span.playername");
+        if (s) stayed[s.innerText.trim()] = true;
+      }
+      if (/冻结|freez/i.test(txt)) {
+        const s = first.querySelector("span.playername");
+        if (s) frozen[s.innerText.trim()] = true;
+      }
 
-    const cardEl = logEl.querySelector(".visible_flippable.f7_token_card.f7_logs");
-    if (cardEl) {
-      const front = cardEl.children[0] && cardEl.children[0].children[0];
-      if (front && front.className) {
-        const sp = front.className.split(" ").find(c => c.startsWith("sprite-"));
-        const key = sp ? spriteToKey(sp) : null;
+      // 多重路径识别日志牌面：优先标准日志牌节点，回退到全 logEl 内首个 sprite-* 类
+      const cardEl = logEl.querySelector(".visible_flippable.f7_token_card.f7_logs") || first;
+      if (cardEl) {
+        const cands = [cardEl.children[0] && cardEl.children[0].children[0], cardEl, ...cardEl.querySelectorAll("*")];
+        let key = null;
+        for (const el of cands) {
+          if (!el || typeof el.className !== "string") continue;
+          const sp = el.className.split(" ").find(c => c.startsWith("sprite-"));
+          if (sp) { key = spriteToKey(sp); if (key) break; }
+        }
         if (key && deck[key] !== undefined) {
           if (deck[key] > 0) deck[key]--;
           if (roundUsed[key] !== undefined) roundUsed[key]++;
         }
       }
+      logCounter++;
     }
-    logCounter++;
   }
+
+  // ---------- 期望收益模型（含行动牌 / 保命 / ×2 后续复利）----------
+  // 规则依据：BGA 官方帮助 + Asmodee FLIP 7 官方规则
+  // Freeze=立即结算退本轮；Flip Three=强制连翻3张(爆牌或7连翻可中断)；
+  // Second Chance=抵消一次爆牌且最多1张；×2=只翻倍数字牌；7连翻=+15并立即结束本轮。
+  // 目标假设：行动牌默认指给对手(仅消耗牌库)，仅当场上无其他活跃玩家时按规则作用于自己。
+  const F7M_KEYS = [
+    ...Array.from({ length: 13 }, (_, i) => i + "card"),
+    "Plus2", "Plus4", "Plus6", "Plus8", "Plus10", "double",
+    "flip3", "Freeze", "Second chance"
+  ];
+  const F7M_INIT = F7M_KEYS.map(k => {
+    if (/^\d+card$/.test(k)) return parseInt(k, 10) || 1;
+    if (k === "double" || k.startsWith("Plus")) return 1;
+    return 3;
+  });
+  const F7M_POP = new Array(8192);
+  F7M_POP[0] = 0; // 基准值不可省，否则 F7M_POP[1..] 全为 NaN，导致 7 连翻 +15 永远不生效
+  for (let _m = 1; _m < 8192; _m++) F7M_POP[_m] = F7M_POP[_m >> 1] + (_m & 1);
+  function f7mRng(seed) {
+    let s = (seed >>> 0) || 0x9e3779b9;
+    return () => {
+      s ^= s << 13; s >>>= 0; s ^= s >>> 17; s ^= s << 5; s >>>= 0;
+      return s / 4294967296;
+    };
+  }
+  function f7mState(deckCounts, hand, solo) {
+    const d = F7M_KEYS.map(k => Math.max(0, deckCounts[k] || 0));
+    let mask = 0, numSum = 0, bonusSum = 0;
+    for (let n = 0; n < 13; n++) {
+      if ((hand[n + "card"] || 0) > 0) { mask |= (1 << n); numSum += n; }
+    }
+    for (let i = 0; i < 5; i++) bonusSum += (i + 1) * 2 * (hand["Plus" + (i + 1) * 2] || 0);
+    return {
+      d, mask, numSum, bonusSum,
+      doubled: (hand["double"] || 0) > 0,
+      sc: (hand["Second chance"] || 0) > 0,
+      forced: hand.forced || 0, pendF3: 0, pendFr: 0,
+      solo: !!solo, ended: false, final: 0
+    };
+  }
+  function f7mClone(s) {
+    return { d: s.d.slice(), mask: s.mask, numSum: s.numSum, bonusSum: s.bonusSum,
+      doubled: s.doubled, sc: s.sc, forced: s.forced, pendF3: s.pendF3, pendFr: s.pendFr,
+      solo: s.solo, ended: s.ended, final: s.final };
+  }
+  function f7mScore(s) {
+    return (s.doubled ? s.numSum * 2 : s.numSum) + s.bonusSum + (F7M_POP[s.mask] >= 7 ? 15 : 0);
+  }
+  function f7mApply(s, idx) {
+    s.d[idx]--;
+    const inForced = s.forced > 0;
+    let addedForced = false;
+    if (idx < 13) {
+      if (s.mask & (1 << idx)) {
+        if (s.sc) s.sc = false;
+        else { s.ended = true; s.final = 0; return; }
+      } else {
+        s.mask |= (1 << idx); s.numSum += idx;
+        if (F7M_POP[s.mask] >= 7) { s.ended = true; s.final = f7mScore(s); return; }
+      }
+    } else if (idx <= 17) {
+      s.bonusSum += (idx - 13) * 2 + 2;
+    } else if (idx === 18) {
+      s.doubled = true;
+    } else if (idx === 19) {
+      if (inForced) s.pendF3++;
+      else if (s.solo) { s.forced += 3; addedForced = true; }
+    } else if (idx === 20) {
+      if (inForced) s.pendFr++;
+      else if (s.solo) { s.ended = true; s.final = f7mScore(s); return; }
+    } else if (idx === 21) {
+      if (!s.sc) s.sc = true;
+    }
+    if (!addedForced && s.forced > 0) {
+      s.forced--;
+      if (s.forced === 0) {
+        if (s.pendFr > 0) {
+          s.pendFr--;
+          if (s.solo) { s.ended = true; s.final = f7mScore(s); return; }
+        }
+        if (s.pendF3 > 0) { s.pendF3--; s.forced += 3; }
+      }
+    }
+  }
+  function f7mStep(s, rng) {
+    if (s.ended) return;
+    let total = 0;
+    for (let i = 0; i < s.d.length; i++) total += s.d[i];
+    if (total <= 0) { s.ended = true; s.final = f7mScore(s); return; }
+    let r = rng() * total, idx = 0;
+    for (; idx < s.d.length - 1; idx++) { r -= s.d[idx]; if (r < 0) break; }
+    if (s.d[idx] <= 0) idx = s.d.findIndex(v => v > 0);
+    f7mApply(s, idx);
+  }
+  function f7mQuickHit(s) {
+    const cur = f7mScore(s), kinds = F7M_POP[s.mask];
+    let total = 0, sumDelta = 0, safeNum = 0, safeDelta = 0;
+    for (let i = 0; i < s.d.length; i++) {
+      const v = s.d[i];
+      if (v <= 0) continue;
+      total += v;
+      let delta = 0;
+      if (i < 13) {
+        if (s.mask & (1 << i)) delta = s.sc ? 0 : -cur;
+        else { delta = (s.doubled ? 2 * i : i) + (kinds === 6 ? 15 : 0); safeNum += v; safeDelta += v * delta; }
+      } else if (i <= 17) delta = (i - 13) * 2 + 2;
+      else if (i === 18) delta = s.doubled ? 0 : s.numSum; // ×2 边际收益＝当前数字分（翻倍部分已由后续抽牌计入）
+      else if (i === 20 && s.solo) delta = cur;                // 仅剩自己时冻结=立即锁定当前分
+      sumDelta += v * delta;
+    }
+    if (!s.sc && s.d[21] > 0) {
+      let killer = 0;
+      for (let i = 0; i < 13; i++) if (s.mask & (1 << i)) killer += s.d[i];
+      sumDelta += s.d[21] * (total > 0 ? killer / total : 0) * cur * 0.6;
+    }
+    if (s.solo && s.d[19] > 0) {
+      const avgSafe = safeNum > 0 ? safeDelta / safeNum : 0;
+      sumDelta += s.d[19] * 3 * avgSafe * 0.6;
+    }
+    return total > 0 && sumDelta > 0;
+  }
+  function f7mFastRollout(s, rng, cap) {
+    let steps = 0;
+    while (!s.ended && steps < cap) {
+      if (s.forced > 0) { f7mStep(s, rng); steps++; continue; }
+      if (!f7mQuickHit(s)) { s.ended = true; s.final = f7mScore(s); break; }
+      f7mStep(s, rng); steps++;
+    }
+    if (!s.ended) s.final = f7mScore(s);
+    return s.final;
+  }
+  // 第一张牌按剩余牌库精确枚举（×2 等单张牌的边际价值不被抽样噪声淹没），
+  // 此后按「继续翻 vs 收手」最优停止估值（前3个决策点做嵌套MC）
+  const F7M_K = 8, F7M_DEPTH = 3, F7M_BRANCH = 12;
+  function f7mContinueValue(s, rng) {
+    let depth = 0;
+    while (!s.ended) {
+      if (s.forced > 0) { f7mStep(s, rng); continue; }
+      if (depth < F7M_DEPTH) {
+        let vHit = 0;
+        for (let j = 0; j < F7M_K; j++) {
+          const s2 = f7mClone(s);
+          f7mStep(s2, rng);
+          vHit += f7mFastRollout(s2, rng, 18);
+        }
+        if (vHit / F7M_K > f7mScore(s)) { f7mStep(s, rng); depth++; continue; }
+        s.ended = true; s.final = f7mScore(s); break;
+      }
+      if (!f7mQuickHit(s)) { s.ended = true; s.final = f7mScore(s); break; }
+      f7mStep(s, rng);
+    }
+    return s.final;
+  }
+  function f7mEstimate(deckCounts, hand, solo, seed) {
+    const base = f7mState(deckCounts, hand, solo);
+    const curScore = f7mScore(base);
+    const baseSeed = seed || 20261230;
+    let sum = 0, total = 0;
+    for (let idx = 0; idx < base.d.length; idx++) {
+      const cnt = base.d[idx];
+      if (cnt <= 0) continue; // 已抽完的牌（如 ×2=0）完全不会进入后续抽牌
+      let branchSum = 0;
+      for (let b = 0; b < F7M_BRANCH; b++) {
+        const s = f7mClone(base);
+        const rng = f7mRng((baseSeed ^ ((idx + 1) * 0x9e3779b1) ^ (b * 0x85ebca6b)) >>> 0);
+        f7mApply(s, idx);
+        branchSum += f7mContinueValue(s, rng);
+      }
+      sum += cnt * (branchSum / F7M_BRANCH);
+      total += cnt;
+    }
+    const evHit = total > 0 ? sum / total : curScore;
+    return { score: curScore, evHit, edge: evHit - curScore };
+  }
+  let f7mCacheKey = "", f7mCacheVal = null;
 
   // ---------- 计算 & 渲染 ----------
   const SPECIAL_KEYS = ["Plus2", "Plus4", "Plus6", "Plus8", "Plus10", "double", "flip3", "Freeze", "Second chance"];
@@ -357,9 +578,21 @@ const GM_addStyle = (css) => { const s = document.createElement("style"); s.text
     });
     const flip7Chance = total > 0 ? Math.round(missingLeft / total * 100) : 0;
 
+    const activeOthers = playerNames.filter((n, i) => i !== meIndex && !busted[n] && !stayed[n] && !frozen[n]).length;
+    // 结果页/结算阶段不启用 solo 假设，避免行动牌被误按「作用在自己」建模
+    const resultPage = /游戏结果|game result/i.test(document.title || "");
+    const solo = !resultPage && activeOthers === 0 && playerNames.length > 0;
+    const cacheKey = F7M_KEYS.map(k => deck[k] || 0).join(",") + "|" +
+      F7M_KEYS.map(k => b[k] || 0).join(",") + "|" + (solo ? 1 : 0);
+    if (cacheKey !== f7mCacheKey) {
+      f7mCacheVal = f7mEstimate(deck, b, solo, 20261230);
+      f7mCacheKey = cacheKey;
+    }
+
     return {
       b, numSum, bonusSum, doubled, hasSC, score, kinds, total, killer, safeCount,
-      bust, safe, odds, ev, surv2, surv3, needKinds, flip7Chance,
+      bust, safe, odds, ev, evHit: f7mCacheVal.evHit, evEdge: f7mCacheVal.edge, solo,
+      surv2, surv3, needKinds, flip7Chance,
       spDeck, spRemain, spTotal, spUsed, spMine
     };
   }
@@ -368,9 +601,10 @@ const GM_addStyle = (css) => { const s = document.createElement("style"); s.text
     if (s.kinds >= 7) return ["🎉 达成 7 连翻", "额外 +15，本轮结束", "#4ade80", "rgba(34,197,94,.14)"];
     if (s.hasSC && s.bust < 0.5) return ["继续翻（有保命）", "第二次机会护体", "#4ade80", "rgba(34,197,94,.14)"];
     if (s.kinds === 6 && s.safe >= 0.5) return ["可冲 7 连翻", "差 1 张，+15", "#4ade80", "rgba(34,197,94,.14)"];
+    if (s.evEdge >= 1) return ["继续翻（期望为正）", "含技能卡 +" + s.evEdge.toFixed(1) + " 分", "#4ade80", "rgba(34,197,94,.14)"];
+    if (s.evEdge <= -1) return ["建议收手", "继续翻期望 " + s.evEdge.toFixed(1) + " 分", "#f87171", "rgba(239,68,68,.14)"];
     if (s.bust >= 0.5) return ["建议收手", "撞车风险过半", "#f87171", "rgba(239,68,68,.14)"];
-    if (s.bust >= 0.3) return ["谨慎 / 见好就收", "风险偏高", "#fbbf24", "rgba(245,158,11,.14)"];
-    return ["可以继续翻", "存活率 " + Math.round(s.safe * 100) + "%", "#4ade80", "rgba(34,197,94,.14)"];
+    return ["接近临界 / 看风险偏好", "继续翻期望 " + (s.evEdge >= 0 ? "+" : "") + s.evEdge.toFixed(1) + " 分", "#fbbf24", "rgba(245,158,11,.14)"];
   }
 
   function render() {
@@ -406,7 +640,8 @@ const GM_addStyle = (css) => { const s = document.createElement("style"); s.text
         .map(k => `<span class="sp">${({ double: "×2", flip3: "翻三张", Freeze: "冻结", "Second chance": "保命" })[k] || k.replace("Plus", "+")}</span>`)
     ).join("") || `<span class="empty">暂无</span>`;
 
-    const othersHtml = playerNames.map((n, i) => {
+    const hasTotals = playerNames.some(n => Number.isFinite(playerTotals[n]));
+    const playerRows = playerNames.map((n, i) => {
       let st = "";
       if (busted[n]) st = "❌ 爆牌";
       else if (frozen[n]) st = "❄️ 冻结";
@@ -419,12 +654,19 @@ const GM_addStyle = (css) => { const s = document.createElement("style"); s.text
         const sc = (bb["double"] > 0 ? ns * 2 : ns) + bonus + (kinds >= 7 ? 15 : 0);
         st = kinds + " 张 · " + sc + " 分";
       }
-      return `<div><span>${i === meIndex ? "👉 " : ""}${n.length > 10 ? n.slice(0, 10) + "…" : n}</span><b>${st}</b></div>`;
-    }).join("");
+      return { n, i, st, total: playerTotals[n] };
+    });
+    if (hasTotals) {
+      playerRows.sort((a, b) =>
+        (Number.isFinite(b.total) ? b.total : -1) - (Number.isFinite(a.total) ? a.total : -1) || a.i - b.i);
+    }
+    const othersHtml = playerRows.map((r, k) =>
+      `<div><span>${hasTotals ? `<b style="color:${k === 0 && Number.isFinite(r.total) ? "#fbbf24" : "#94a3b8"}">#${k + 1}</b> ` : ""}${r.i === meIndex ? "👉 " : ""}${r.n.length > 10 ? r.n.slice(0, 10) + "…" : r.n}</span><b>${Number.isFinite(r.total) ? `<span style="color:#fbbf24">累计 ${r.total}</span> · ` : ""}${r.st}</b></div>`
+    ).join("");
 
     const oddsTxt = s.odds === Infinity ? "∞ : 1" : (s.odds === 0 ? "0 : 1" : s.odds.toFixed(1) + " : 1");
-    const evTxt = (s.ev >= 0 ? "+" : "") + s.ev.toFixed(1);
-    const evCol = s.ev >= 0 ? "#4ade80" : "#f87171";
+    const evTxt = (s.evEdge >= 0 ? "+" : "") + s.evEdge.toFixed(1);
+    const evCol = s.evEdge >= 0 ? "#4ade80" : "#f87171";
     const spHead = `特殊牌剩余 <span>已出 ${s.spUsed} / 剩 ${s.spRemain} / 共 ${s.spTotal} · 我持有 ${s.spMine}</span>`;
     const pips = Array.from({ length: 7 }, (_, i) => `<i class="${i < s.kinds ? "on" : ""}"></i>`).join("");
 
@@ -433,20 +675,21 @@ const GM_addStyle = (css) => { const s = document.createElement("style"); s.text
       `<div class="f7a-grid">` +
         `<div class="f7a-cell"><div class="l">牌库剩余</div><div class="v">${s.total}<small> 张</small></div></div>` +
         `<div class="f7a-cell"><div class="l">撞车概率</div><div class="v" style="color:${col}">${bustPct}%</div><div class="f7a-bar"><i style="width:${bustPct}%;background:${col}"></i></div></div>` +
-        `<div class="f7a-cell"><div class="l">本轮得分</div><div class="v" style="color:#a5b4fc">${s.score}</div></div>` +
+        `<div class="f7a-cell"><div class="l">本轮得分${Number.isFinite(playerTotals[meName]) ? ` · 累计 ${playerTotals[meName]}` : ""}</div><div class="v" style="color:#a5b4fc">${s.score}</div></div>` +
         `<div class="f7a-cell"><div class="l">7连翻进度</div><div class="v">${s.kinds}<small>/7</small></div><div class="f7a-pips">${pips}</div></div>` +
       `</div>` +
       `<div class="f7a-adv" style="color:${col};background:${bg}"><span>${act}</span><small>${why}</small></div>` +
       `<div class="f7a-sec">赔率 / 期望</div>` +
       `<div class="f7a-odds">` +
         `<div class="f7a-cell"><div class="l">安全 : 爆牌 赔率</div><div class="v">${oddsTxt}</div></div>` +
-        `<div class="f7a-cell"><div class="l">下一张期望得分</div><div class="v" style="color:${evCol}">${evTxt}</div></div>` +
+        `<div class="f7a-cell"><div class="l">继续翻期望增益</div><div class="v" style="color:${evCol}">${evTxt}</div></div>` +
       `</div>` +
+      `<div class="f7a-sub">继续翻终局期望 <b>${s.evHit.toFixed(1)}</b> − 现在收手 <b>${s.score}</b> · 下一张即期 <b>${(s.ev >= 0 ? "+" : "") + s.ev.toFixed(1)}</b><br>按剩余牌库动态枚举首张（×2 剩 <b>${s.spDeck.double}</b> / 保命剩 <b>${s.spDeck["Second chance"]}</b>），含保命 / 翻三张 / 冻结 / ×2 复利；行动牌默认给对手${s.solo ? "，当前仅剩自己故作用于自己" : ""}</div>` +
       `<div class="f7a-sub">安全 ${s.safeCount} 张 / 爆牌 ${s.killer} 张 · 连翻2张活 <b>${s.surv2}%</b> · 连翻3张活 <b>${s.surv3}%</b> · 还差 ${s.needKinds} 种，下张补缺 <b>${s.flip7Chance}%</b></div>` +
       `<div class="f7a-sec">${spHead}</div><div class="f7a-sp">${spHtml}</div>` +
       `<div class="f7a-sec">牌库各数字剩余 <span>紫＝我持有 · 黄/红＝高风险</span></div><div class="f7a-deck">${deckHtml}</div>` +
       `<div class="f7a-sec">我的手牌 · ${meName}</div><div class="f7a-hand">${handHtml}</div>` +
-      `<div class="f7a-sec">全场状态</div><div class="f7a-players">${othersHtml}</div>`;
+      `<div class="f7a-sec">全场状态${hasTotals ? " <span>按累计总分排名</span>" : ""}</div><div class="f7a-players">${othersHtml}</div>`;
 
     body.querySelectorAll(".f7a-me span[data-i]").forEach(el => {
       el.onclick = () => { meIndex = parseInt(el.dataset.i, 10); render(); };
@@ -471,7 +714,7 @@ const GM_addStyle = (css) => { const s = document.createElement("style"); s.text
     deck = cloneInit();
     roundUsed = Object.fromEntries(Object.keys(INIT).map(k => [k, 0]));
     meIndex = -1; logCounter = 0;
-    busted = {}; stayed = {}; frozen = {};
+    busted = {}; stayed = {}; frozen = {}; playerTotals = {};
     if (timer) clearInterval(timer);
     setTimeout(() => { tick(); timer = setInterval(tick, 250); }, 1200);
   }
